@@ -41,7 +41,7 @@ public class UiUtils {
     public static JPanel getHintText() {
         String[] tips = {
                 "If a path is empty, any path is matched",
-                "Target host should be a valid hostname or IP address",
+                "Target origin should should have the format: http[s]://domain.name[:port]/",
                 "If a request is made to a domain, Host Redirector will not match it to the associated IP address.",
                 "Rules are matched from the top to the bottom of the table."
         };

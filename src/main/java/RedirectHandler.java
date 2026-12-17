@@ -2,6 +2,9 @@ import burp.api.montoya.http.HttpService;
 import burp.api.montoya.http.handler.*;
 import burp.api.montoya.http.message.requests.HttpRequest;
 
+import java.net.URI;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.regex.Pattern;
 
 public class RedirectHandler implements HttpHandler {
@@ -26,7 +29,7 @@ public class RedirectHandler implements HttpHandler {
             // Source of the request is not enabled for redirection (Proxy, Repeater, etc.)
             return null;
         }
-        // At this stage, source tool of the request is supported, and enabled
+        // At this stage, source tool (proxy, repeater, etc.) of the request is supported, and enabled
         // Check if the host of the request is in the list of hosts to be redirected
         HttpService srcHttpService = httpRequestToBeSent.httpService();
         String reqHost = srcHttpService.host();
@@ -64,13 +67,26 @@ public class RedirectHandler implements HttpHandler {
 
         // Hostname and path matched
         // Host should be redirected
-        String dstHost = extension.dstHosts.get(indexOfHost);
-        HttpService dstHttpService = HttpService.httpService(dstHost, srcHttpService.port(), srcHttpService.secure());
+        String dstOriginString = extension.dstOrigin.get(indexOfHost);
+        URI dstOrigin = URI.create(dstOriginString);
+        String dstHost = dstOrigin.getHost();
+        boolean dstSecure = "https".equalsIgnoreCase(dstOrigin.getScheme());
+        int dstPort = dstOrigin.getPort();
+        if (dstPort == -1) {
+            dstPort = dstSecure ? 443 : 80;
+        }
+        HttpService dstHttpService = HttpService.httpService(dstHost, dstPort, dstSecure);
         HttpRequest newReq = httpRequestToBeSent.withService(dstHttpService);
         if (extension.updateHostHeader) {
             String hostHeader = newReq.headerValue("Host");
             hostHeader = hostHeader.replace(extension.srcHosts.get(indexOfHost), dstHost);
             newReq = newReq.withHeader("Host", hostHeader);
+        }
+        if (extension.logRedirectsToOutput) {
+            String requestUrl = httpRequestToBeSent.url();
+            Extension.logging.logToOutput("[" + LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")) + "] Redirecting "
+                    + requestUrl.substring(0, Math.min(requestUrl.length(), 75))
+                    + " to " + dstOriginString);
         }
         return RequestToBeSentAction.continueWith(newReq);
     }

@@ -24,7 +24,7 @@ public class Extension implements BurpExtension {
 
     public boolean isActive = false;
     public List<String> srcHosts = new ArrayList<>();
-    public List<String> dstHosts = new ArrayList<>();
+    public List<String> dstOrigin = new ArrayList<>();
     public List<Pattern> srcPath = new ArrayList<>();
     public int tableSize; // we prefill the table size to improve performance while matching
     public Map<ToolType, Boolean> isToolTypeEnabled = new HashMap<>() {{
@@ -34,6 +34,7 @@ public class Extension implements BurpExtension {
         put(ToolType.SCANNER, true);
     }};
     public boolean updateHostHeader = false;
+    public boolean logRedirectsToOutput = false;
 
     private JPanel mainPanel;
     private JTable table;
@@ -44,6 +45,7 @@ public class Extension implements BurpExtension {
     private SourceToolCheckBox repeaterCheckBox;
     private SourceToolCheckBox scannerCheckBox;
     private JCheckBox updateHeader;
+    private JCheckBox logRedirects;
     private JButton addButton;
     private JButton deleteButton;
     private JTextArea msgText;
@@ -68,9 +70,9 @@ public class Extension implements BurpExtension {
         mainPanel = new JPanel(new BorderLayout());
 
         // table
-        String[] columns = {"Source Host / IP", "Target Host / IP", "Source Path (regex)"};
+        String[] columns = {"Source Host / IP", "Target Origin (http[s]://host[:port]/)", "Source Path (regex)"};
         Object[][] sampleData = {
-                {"prod.app.com", "dev.app.com", ""}
+                {"prod.app.com", "https://dev.app.com:8443/", ""}
         };
 
         tableModel = new DefaultTableModel(sampleData, columns);
@@ -120,7 +122,11 @@ public class Extension implements BurpExtension {
         scannerCheckBox = new SourceToolCheckBox("Scanner", ToolType.SCANNER, this);
         updateHeader = new JCheckBox("Update HTTP 'Host' header?");
         updateHeader.addItemListener(e -> updateHeaderStatusUpdate(e.getStateChange() == ItemEvent.SELECTED));
-        JLabel updateHostHeaderHint = new JLabel("(Find & replace original host with destination host on the Host header value)");
+        JLabel updateHostHeaderHint1 = new JLabel("Replace the original host with the destination host,");
+        JLabel updateHostHeaderHint2 = new JLabel("preserving injected payloads in the Host header.");
+        logRedirects = new JCheckBox("Log redirects to the extension's output tab.");
+        logRedirects.addItemListener(e -> logRedirectsStatusUpdate(e.getStateChange() == ItemEvent.SELECTED));
+        JLabel logRedirectsHint = new JLabel("(For debugging; logging may reduce performance.)");
 
         checkboxPanel.add(activateCheckBox);
         checkboxPanel.add(Box.createVerticalStrut(50));
@@ -136,7 +142,12 @@ public class Extension implements BurpExtension {
         checkboxPanel.add(Box.createVerticalStrut(50));
         checkboxPanel.add(updateHeader);
         checkboxPanel.add(Box.createVerticalStrut(2));
-        checkboxPanel.add(updateHostHeaderHint);
+        checkboxPanel.add(updateHostHeaderHint1);
+        checkboxPanel.add(updateHostHeaderHint2);
+        checkboxPanel.add(Box.createVerticalStrut(10));
+        checkboxPanel.add(logRedirects);
+        checkboxPanel.add(Box.createVerticalStrut(2));
+        checkboxPanel.add(logRedirectsHint);
 
         // assembling the tab
         // -------------------
@@ -183,9 +194,20 @@ public class Extension implements BurpExtension {
     }
 
     public void activate(boolean state) {
+        if (state && table.isEditing() && !table.getCellEditor().stopCellEditing()) {
+            this.activateCheckBox.setSelected(false);
+            return;
+        }
         if (state && syncHostLists() && setEditableTable(false)) {
             this.isActive = true;
             this.tableSize = this.srcHosts.size();
+            logging.logToOutput("Extension activated with " + tableSize + " rule(s):");
+            for (int i = 0; i < tableSize; i++) {
+                Pattern path = srcPath.get(i);
+                logging.logToOutput("Rule " + (i + 1) + ": source host=" + srcHosts.get(i)
+                        + ", target origin=" + dstOrigin.get(i)
+                        + ", source path=" + (path == null ? "<empty; matches any path>" : path.pattern()));
+            }
             setMsgText("Extension Active.\nDeactivate the extension to update the table.");
             return;
         }
@@ -197,23 +219,23 @@ public class Extension implements BurpExtension {
 
     private boolean syncHostLists() {
         this.srcHosts.clear();
-        this.dstHosts.clear();
+        this.dstOrigin.clear();
+        this.srcPath.clear();
 
         int rowCount = tableModel.getRowCount();
         for (int i = 0; i < rowCount; i++) {
             // source host
             Object value = tableModel.getValueAt(i, 0);
-            String host;
             if (value == null) {
                 UiUtils.showError("Source Host of row " + i + " is empty.");
                 return false;
             }
-            host = value.toString();
-            if (Utils.isNotValidDomainNorIP(host)) {
+            String vString = value.toString();
+            if (Utils.isNotValidDomainNorIP(vString)) {
                 UiUtils.showError("Source Host of row " + i + " is not valid.");
                 return false;
             }
-            srcHosts.add(host);
+            srcHosts.add(vString);
 
             // destination host
             value = tableModel.getValueAt(i, 1);
@@ -221,23 +243,22 @@ public class Extension implements BurpExtension {
                 UiUtils.showError("Target Host of row " + i + " is empty.");
                 return false;
             }
-            host = value.toString();
-            if (Utils.isNotValidDomainNorIP(host)) {
+            vString = value.toString();
+            if (!Utils.isValidOrigin(vString)) {
                 UiUtils.showError("Target Host of row " + i + " is not valid.");
                 return false;
             }
-            dstHosts.add(host);
+            dstOrigin.add(vString);
 
             // source path
             value = tableModel.getValueAt(i, 2);
-            String path;
             Pattern pathPattern = null;
             if (value != null) {
-                path = value.toString();
-                if (!"".equals(path)) {
-                    pathPattern = Utils.getRegex(path);
+                vString = value.toString();
+                if (!"".equals(vString)) {
+                    pathPattern = Utils.getRegex(vString);
                     if (pathPattern == null) {
-                        UiUtils.showError("\"" + path + "\" is not a valid regex pattern.\nPath should either be empty or a valid regex.");
+                        UiUtils.showError("\"" + vString + "\" is not a valid regex pattern.\nPath should either be empty or a valid regex.");
                         return false;
                     }
                 }
@@ -264,6 +285,10 @@ public class Extension implements BurpExtension {
 
     private void updateHeaderStatusUpdate(boolean isEnabled) {
         this.updateHostHeader = isEnabled;
+    }
+
+    private void logRedirectsStatusUpdate(boolean isEnabled) {
+        this.logRedirectsToOutput = isEnabled;
     }
 
 }
